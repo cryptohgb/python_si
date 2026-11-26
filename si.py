@@ -510,6 +510,32 @@ def hasse_bounds( p: int ) -> Tuple[int,int]:
     upper = math.floor( p + 1 + 2*math.sqrt(p) )
     return ( lower, upper )
 
+def discrete_log( A, g, p: int, method: str = 'best' ):
+    if method == 'baby-step giant-step':
+        return dl_bsgs( A, g )
+    elif method == 'pohlig-hellman':
+        return dl_ph( A, g )
+    elif method == 'index calculus':
+        return dl_ic( A, g )
+
+def dl_bsgs( A, g, p ):
+    o = multiplicative_order( g, p )
+    N = math.isqrt( o ) + 1
+    # compute Baby Steps
+    baby_steps = {}
+    gi = 1
+    for i in range(N):
+        baby_steps[gi] = i
+        gi = (gi*g) % p
+    print( baby_steps )
+    # try Giant Steps
+    g_N = pow( g, -N, p ) # 1 step
+    Ag_Nj = A
+    for j in range( N ):
+        if Ag_Nj in baby_steps.keys():
+            return N*j + baby_steps[Ag_Nj]
+        Ag_Nj = (g_N * Ag_Nj) % p
+
 class EC:
     """
     A class to represent an eliptic curve with equation y^2==x^3+a*x+b mod p.
@@ -1019,13 +1045,14 @@ class Point:
         _printv( verbose, 0, width*'=' )
         return Point( self.ec, (x3, y3) )
 
-    def mult( self, k: int, verbose: int = 0 ):
+    def mult( self, k: int, verbose: int = 0, method: str = 'square and multiply' ):
         """
         Computes the result of adding the point k times with itself using the binary method.
 
             Parameters:
                 k (int): an integer
                 verbose=0 (int): If verbose>0 more information is printed.
+                method='square and multiply' (str): 'montgomery ladder' for Montgomery ladder
 
             Returns:
                 The point k*self as an Point.
@@ -1036,21 +1063,31 @@ class Point:
         Point( EC( 2, 3, 541 ), ( 160, 268 ) )
         """
         _printv( verbose, 0, f"computing {k} * {self}" )
-        if k<0:
-            _printv( verbose, 0, f"computing {-k} * (- {self})" )
-            return self.inverse().mult( -k, verbose )
-        s = self.ec.zero()
-        base = self.add( s, verbose=0 )
-        while k!=0:
-            if k%2==1:
-                _printv( verbose, 0, "adding ... " )
-                s = s.add( base, verbose-1 )
-            if k>1:
-                _printv( verbose, 0, "doubling ... " )
-                base = base.double( verbose-1 )
-            k //= 2
-        _printv( verbose, 1, '' )
-        return s
+        if method == 'montgomery ladder':
+            r0, r1 = self, 2*self
+            k_bin_digits = [int(digit) for digit in bin(k)[3:]]
+            for ki in k_bin_digits:
+                if ki == 0:
+                    r0, r1 = 2*r0, r0+r1
+                else:
+                    r0, r1 = r0+r1, 2*r1
+            return r0
+        else: # square and multiply
+            if k<0:
+                _printv( verbose, 0, f"computing {-k} * (- {self})" )
+                return self.inverse().mult( -k, verbose )
+            s = self.ec.zero()
+            base = self.add( s, verbose=0 )
+            while k!=0:
+                if k%2==1:
+                    _printv( verbose, 0, "adding ... " )
+                    s = s.add( base, verbose-1 )
+                if k>1:
+                    _printv( verbose, 0, "doubling ... " )
+                    base = base.double( verbose-1 )
+                k //= 2
+            _printv( verbose, 1, '' )
+            return s
 
     def __rmul__( self, k: int ):
         """
