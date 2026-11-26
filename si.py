@@ -695,6 +695,14 @@ q        random_point():
         else:
             return []
 
+    def __contains__(self, point) -> bool:
+        try:
+            a, b, p = self.a, self.b, self.prime
+            x, y = point.x, point.y
+            return (point.ec == self) and (pow(y,2,p) == (x**3+a*x+b)%p )
+        except:
+            return False
+
     @property
     def order( self ) -> int:
         """
@@ -786,6 +794,7 @@ q        random_point():
     @order.setter
     def order( self, o ):
         self._order = o
+
 class Point:
     """
     A class to represent points on an elliptic curve.
@@ -1170,6 +1179,626 @@ def order2params( p, progress_bar = False ) -> dict[int,set[Tuple[int,int]]]:
                 order_param[o].add( (a,b) )
                 bar()
     return order_param
+
+### Montgomery Curves
+
+class MontgomeryCurve:
+    """
+    A class to represent an elliptic curve with equation b*y^2==x^3+a*x^2+x mod p.
+
+    Attributes:
+        a: int
+            Parameter a in the curve equation
+        b: int
+            Parameter b in the curve equation
+        p: int
+            Parameter p in the curve equation
+        order: int
+            named parameter; order of the curve (if known)
+        progress_bar: bool
+            named parameter; set to True, if a progress bar should be shown
+            when computing the order of the curve
+
+    Methods:
+        zero():
+            Returns the neutral element of the group
+        points():
+            Returns a generator for the points on the curve as Point's
+        list_of_points():
+            Returns a list with all points on the curve as Point's
+q        random_point():
+            Returns a random point on the curve
+    """
+    def __init__( self, a: int, b: int, p: int, progress_bar: bool = False, order: int = 0 ) -> None:
+        """
+        Construct a curve object.
+
+            Parameters:
+                a (int): an integer
+                b (int): an integer
+                p (int): a prime >3
+                progress_bar (bool): named parameter; default=False.
+                    For p>2**60 consider setting the parameter to True to see progress
+                    when the order of the curve is computed.
+                    For p<2**60, the progress bar is never shown.
+                order (int): named parameter; order of the curve (if known)
+
+            Returns:
+                An object representing the curve by^2=x^3+ax^2+x mod p.
+        """
+        assert isprime( p ) and p>3, "argument prime must be a prime number greater than 3"
+        (l,u) = hasse_bounds(p)
+        self.a: int = a
+        self.b: int = b
+        self.prime: int = p
+        self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
+        # order == 0 means 'order unknown'
+        if order!=0 and (order<l or order>u):
+            print( "Warning: Given order is not inside the Hasse bounds. Ignoring the parameter." )
+            order = 0
+        # check if the given order is reasonable
+        if order != 0:
+            # new curve forcing the order
+            test_ec = MontgomeryCurve(a,b,p)
+            test_ec.order = order
+            # test for a sum of random points
+            point = MontgomeryPoint( test_ec, None )
+            for _ in range( 20 ):
+                point = point + test_ec.random_point()
+            point = order * point
+            # if multiplied with the curve order gives zero (should of course)
+            if point != test_ec.zero():
+                print( "Warning: Given order is wrong (not a multiple of point orders). Ignoring the parameter." )
+                order = 0
+        self._order: int = order
+
+    def __str__( self ) -> str:
+        """
+        A string with the curve equation.
+        """
+        return f"{self.b}*y**2 = x**3 + {self.a}*x**2 + x mod {self.prime}"
+
+    def __repr__( self ) -> str:
+        """
+        A string generating the curve.
+        """
+        return f"MontgomeryCurve( {self.a}, {self.b}, {self.prime} )"
+
+    def zero( self ):
+        """
+        Return the neutral element of the group as a Point.
+        """
+        return MontgomeryPoint( self, None )
+
+    def random_point( self ):
+        """
+        Return a random point on the curve
+        """
+        if self._order > 0:
+            # order is known, use it
+            order = self.order
+        else:
+            # otherwise estimate the order (Hasse)
+            order = self.prime
+        if random.randrange( order ) == 0:
+            # select identity element with correct probability
+            return self.zero()
+
+        while True:
+            x = random.randrange( self.prime )
+            y = sqrts_mod( pow(self.b,-1,self.prime) * ( x**3 + self.a*x**2 + x ), self.prime )
+            if y != []:
+                return ((-1)**random.randrange(2)) * MontgomeryPoint( self, (x,y[0]) )
+
+    def list_of_points( self ):
+        """
+        Compute a list of all points on the curve.
+
+            Returns:
+                A list with all points on the curve as Point's.
+        Example:
+        >>> MontgomeryCurve(1,3,5).list_of_points()
+        [MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), None ), MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), ( 1, 0 ) ), MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), ( 4, 1 ) ), MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), ( 4, 4 ) )]
+        """
+        prime = self.prime
+        list_of_points = []
+        with alive_bar( self.order, disable=not(self._progress_bar), force_tty=True ) as bar:
+            for pt in self.points():
+                list_of_points.append( pt )
+                bar()
+
+        return list_of_points
+
+    def points( self ):
+        """
+        Returns:
+            A generator for all points on the curve
+        """
+        prime = self.prime
+        yield( MontgomeryPoint( self, None ) )
+        for x in range( prime ):
+            for point in self.points_with_xcoord(x):
+                yield point
+
+    def points_with_xcoord( self, x: int ):
+        """
+        Returns:
+            A list of all points on the curve with the given x-coordinate
+        Examples:
+        >>> MontgomeryCurve( 19, 12, 37 ).points_with_xcoord( 23 )
+        [Point( MontgomeryCurve( 19, 12, 37 ), ( 23, 6 ) ), Point( MontgomeryCurve( 19, 12, 37 ), ( 23, 31 ) )]
+        >>> MontgomeryCurve( 19, 12, 37 ).points_with_xcoord( 22 )
+        []
+        """
+        prime = self.prime
+
+        y2 = ( pow(self.b,-1,prime) * (x**3 + self.a*x**2 + x) )%prime
+
+        if legendre( y2, prime ) != -1:
+            return [ MontgomeryPoint( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
+        else:
+            return []
+
+    def __contains__(self, point) -> bool:
+        try:
+            a, b, p = self.a, self.b, self.prime
+            x, y = point.x, point.y
+            return (point.ec == self) and ((b*y**2)%p == (x**3+a*x**2+x)%p )
+        except:
+            return False
+
+    @property
+    def order( self ) -> int:
+        """
+        Compute the order of the group.
+        (stores its result in the _order attribute, because this can be tedious)
+        Example:
+        >>> MontgomeryCurve(5,6,7).order
+        4
+        >>> MontgomeryCurve(2,3,541,progress_bar=False).order
+        528
+        >>> MontgomeryCurve(123,456,next_prime(78**9),progress_bar=False).order
+        106868921208308308
+        """
+        if self._order > 0:
+            return self._order
+        prime = self.prime
+        progress_bar = self._progress_bar
+
+        if prime > 2**70:
+            (l,u) = hasse_bounds(prime)
+            print( f"The order of the group is between. {l} and {u}.")
+            print( "Computing the exact order of a very large curve is not supported. Returning 0 (order unknown).")
+            return 0
+        elif prime < 81:
+            # try all x coordinates
+            order = 1
+            with alive_bar( prime, disable = not(progress_bar), force_tty=True ) as bar:
+                for x in range( prime ):
+                    y2 = ( pow(self.b,-1,prime) * (x**3 + self.a*x**2 + x) )%prime
+                    order += 1 + legendre( y2, prime )
+                    bar()
+
+            self._order = order
+
+            return self._order
+        else:
+            # Elliptic Curves in Crptography (Blake, Seroussi, Smart)
+            # Section IV.3.
+            q = self.prime
+            P = self.random_point()
+
+            m = math.ceil( 2*math.sqrt(math.sqrt(q)))
+
+            if progress_bar:
+                print( 'Baby Steps' )
+            baby_steps = {}
+            resume = False
+            jP = MontgomeryPoint( self, None )
+            with alive_bar( m, disable=not(progress_bar), force_tty=True ) as bar:
+                for j in range( m ):
+                    baby_steps[jP] = j
+                    jP += P
+                    if jP == self.zero():
+                        resume = True
+                        break
+                    bar()
+            if resume:
+                if progress_bar:
+                    print( 'Small order point selected ... resuming.' )
+                return self.order
+
+            mP = m*P
+            Q1 = (q+1+math.floor(2*math.sqrt(q)))*P
+            Qi = Q1
+            if progress_bar:
+                print( 'Giant Steps' )
+            with alive_bar( disable=not(progress_bar), force_tty=True ) as bar:
+                for i in range( m ):
+                    if Qi in baby_steps:
+                        o = q+1-(i*m+baby_steps[Qi]-math.floor(2*math.sqrt(q)))
+                        """
+                        computing the order of a point needs the curve order
+                        use the candidate o
+                        """
+                        self.order = o
+                        if P.order > 4*math.floor(math.sqrt(q)):
+                            return o
+                        else:
+                            self.order = 0
+                            # restart
+                            resume = True
+                    Qi -= mP
+                    bar()
+            if resume:
+                if progress_bar:
+                    print( 'Small order point selected ... resuming.' )
+                return self.order
+        return 0 # this is for the type checker, it is never reached
+
+    @order.setter
+    def order( self, o ):
+        self._order = o
+
+class MontgomeryPoint:
+    """
+    A class to represent points on a Montogomery curve.
+
+    Attributes:
+        x: int/None
+            x coordinate of the point, None for the neutral element
+        y: int/None
+            y coordinate of the point, None for the neutral element
+        iszero: bool
+            True iff the point is the neutral element
+        ec: EC
+            The curve on which the point lies.
+
+    Methods:
+        add(q,verbose=0):
+            Add the point to the point q, return the result as a Point.
+            If verbose>0 more information is printed.
+        inverse():
+            Return the additive inverse of the point as a Point.
+        double(verbose=0):
+            Double the point, return the result as a Point.
+            If verbose>0 more information is printed.
+        mult(k,verbose=0):
+            Compute the k fold multiple of the point, return the result as a Point.
+            If verbose>0 more information is printed.
+        order:
+            Compute the order (smallest multiple equal to the neutral element) of the point.
+
+        Infix operators for group operations are available:
+            pt1+pt2 = pt1.add(pt2)
+            -pt     = pt.inverse()
+            pt1-pt2 = pt1.add(pt2.inverse())
+            k*pt    = pt.mult(k)
+        Equality can be checked with the '==' operator.
+    """
+    def __init__( self, ec: MontgomeryCurve, coord: Tuple[int,int] | None ) -> None:
+        """
+        Construct an object representing a point on an elliptic curve.
+
+            Parameters:
+                ec (EC): A Montgomery curve
+                coord ((int,int)/None): A pair of integers representing the coordinates of the point,
+                    None, if it is the neutral element.
+
+            Returns:
+                an object representing the point coord on the elliptic curve ec.
+        Examples:
+        >>> MontgomeryPoint( MontgomeryCurve(2,3,541),(4,285) )
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 4, 285 ) )
+        >>> MontgomeryPoint( MontgomeryCurve(2,3,541), None ) # neutral element
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), None )
+        """
+
+        if coord == None:
+            self.iszero = True
+#            self.x = None
+#            self.y = None
+            self._order = 1
+        else:
+            self.iszero = False
+            self.x = coord[0] % ec.prime
+            self.y = coord[1] % ec.prime
+            self._order = 0 # unknown
+            x, y = self.x, self.y
+            a, b, p = ec.a, ec.b, ec.prime
+
+            assert b*y**2%p == ( x**3 + a*x**2 + x )%p, f"Warning: Point {coord} is not on the curve. Continuing ..."
+        self.ec = ec
+
+    def __str__( self ) -> str:
+        """
+        A string for the point as a coordinate pair.
+        """
+        if self.iszero:
+            return "∞"
+        else:
+            return f"( {self.x}, {self.y} )"
+
+    def __repr__( self ) -> str:
+        """
+        A string generating the point.
+        """
+        if self.iszero:
+            return f"MontgomeryPoint( {self.ec!r}, None )"
+        else:
+            return f"MontgomeryPoint( {self.ec!r}, ( {self.x}, {self.y} ) )"
+
+    def __hash__( self ):
+        if self.iszero:
+            return hash( None )
+        else:
+            return hash( (self.x,self.y) )
+
+    def inverse( self ):
+        """
+        Compute the inverse of a point
+
+            Returns:
+                the additive inverse of the point as a Point.
+        """
+        if self.iszero:
+            return self
+        else:
+            return MontgomeryPoint( self.ec, ( self.x, -self.y ) )
+
+    def __neg__( self ):
+        """
+        Overload unary '-' operator
+        Example:
+        >>> q = MontgomeryPoint( MontgomeryCurve(2,3,541), (4,285) )
+        >>> -q
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 4, 256 ) )
+        """
+        return self.inverse()
+
+    def add( self, q, verbose: int = 0 ):
+        """
+        Add two arbitrary points (may be the same point twice).
+
+            Parameters:
+                q (Point): a point on the same elliptic curve
+                verbose=0 (int): If verbose>0 more information is printed.
+
+            Returns:
+                The sum of self and q as a Point.
+        """
+        # compute tab with for verbose printing
+        width = 5 + len( f"adding {self} and {q}:" )
+        _printv( verbose, 0, width*'_' )
+        _printv( verbose, 0, f"adding {self} and {q}:" )
+        assert self.ec == q.ec
+        # first point is zero
+        if self.iszero:
+            _printv( verbose, 0, f"{self} + {q} = {q}" )
+            _printv( verbose, 0, width*'=' )
+            return q
+        # second point is zero
+        if q.iszero:
+            _printv( verbose, 0, f"{self} + {q} = {self}" )
+            _printv( verbose, 0, width*'=')
+            return self
+        p = self.ec.prime
+        x1, y1 = self.x, self.y
+        x2, y2 = q.x, q.y
+        if (x1-x2)%p == 0:
+            # P+P
+            if (y1-y2)%p == 0:
+                return self.double( verbose )
+            # P+(-P)
+            else:
+                _printv( verbose, 0, f"{self.ec.zero()}" )
+                _printv( verbose, 0, width*'=' )
+                return self.ec.zero()
+        else:
+            if ( x1-x2 )%p == 0:
+                raise ZeroDivisionError( "(modular) division by zero" )
+            k = ( (y1-y2) * inverse_mod( x1-x2, p, verbose-2 ) ) % p
+
+            x3 = (self.ec.b*k**2 - self.ec.a - x1 - x2)%p
+            y3 = (k*(x1-x3)-y1)%p
+            _printv( verbose, 1, f"     k = ({y1}-{y2}) / ({x1}-{x2})" )
+            _printv( verbose, 1, f"       = {(y1-y2)%p} / {(x1-x2)%p}" )
+            _printv( verbose, 1, f"       = {(y1-y2)%p} * {pow(x1-x2,-1,p)}" )
+            _printv( verbose, 1, f"       = {k}" )
+            _printv( verbose, 1, f"    x3 = {self.ec.b}*{k}**2 - {self.ec.a} - {x1} - {x2}" )
+            _printv( verbose, 1, f"       = {x3}" )
+            _printv( verbose, 1, f"    y3 = -{y1} + {k}*({x1}-{x3})" )
+            _printv( verbose, 1, f"       = -{y1}  + {k}*{(x1-x3)%p}" )
+            _printv( verbose, 1, f"       = {y3}" )
+            _printv( verbose, 0, f"{self} + {q} = {MontgomeryPoint( self.ec, (x3, y3) )}" )
+            _printv( verbose, 0, width*'=' )
+            return MontgomeryPoint( self.ec, (x3, y3) )
+
+    def __add__( self, q ):
+        """
+        Overload '+' operator
+        Example:
+                Example:
+        >>> curve = MontgomeryCurve(2,3,541)
+        >>> q = MontgomeryPoint(curve,(4,285))
+        >>> r = MontgomeryPoint(curve, (93,151))
+        >>> q+r
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 67, 53 ) )
+        """
+        return self.add( q )
+
+    def __sub__( self, q ):
+        """
+        Overload binary '-' operator
+        Example:
+        >>> curve = MontgomeryCurve(2,3,541)
+        >>> q = MontgomeryPoint(curve,(4,285))
+        >>> r = MontgomeryPoint(curve, (93,151))
+        >>> q-r
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 429, 95 ) )
+
+        """
+        return self.add( q.inverse() )
+
+    def double( self, verbose: int = 0 ):
+        """
+        Double a point
+
+            Parameters:
+                verbose=0 (int): If verbose>0 more information is printed.
+
+            Returns:
+                The sum of self and self as an Point.
+        Example:
+        >>> curve = MontgomeryCurve(2,3,541)
+        >>> q = MontgomeryPoint(curve,(4,285))
+        >>> q.double( verbose=2 )
+        '      ______________________________
+        '      doubling ( 4, 285 ):
+        '           k = (3*4**2 + 2) / (2*285)
+        '             = 50 / 29
+        '             = 50 * 56
+        '             = 95
+        '          x3 = 95**2 - 2*4
+        '             = 361
+        '          y3 = -285 + 95*(4-361)
+        '             = -285 + 95*184
+        '             = 424
+        '      2 * ( 4, 285 ) = ( 361, 424 )
+        '      ==============================
+        Point( EC( 2, 3, 541 ), ( 361, 424 ) )
+        """
+        # compute tab with for verbose printing
+        width = 10+len( f"doubling {self}:" )
+        _printv( verbose, 0, width*'_' )
+        _printv( verbose, 0, f"doubling {self}:" )
+        if self.iszero:
+            _printv( verbose, 0, f"2 * {self} = {self}" )
+            _printv( verbose, 0, width*'=' )
+            return self
+        p = self.ec.prime
+        a = self.ec.a
+        b = self.ec.b
+        x1, y1 = self.x, self.y
+        if y1%p ==0:
+            _printv( verbose, 0, f"{self.ec.zero()}" )
+            _printv( verbose, 0, width*'=' )
+            return self.ec.zero()
+        k = ( ( 3* x1**2 + 2*a*x1 + 1 ) * inverse_mod( 2*b*y1, p, verbose-2 ) ) % p
+        x3 = ( b*k**2 - a - 2*x1 )%p
+        y3 = ( k*(x1-x3)-y1 )%p
+        _printv( verbose, 1, f"     k = (3*{x1}**2 + 2*{a}*{x1}) / (2*{b}*{y1})" )
+        _printv( verbose, 1, f"       = {(3* x1**2 + 2*a*x1)%p} / {(2*b*y1)%p}" )
+        _printv( verbose, 1, f"       = {(3* x1**2 + 2*a*x1)%p} * {pow(2*b*y1,-1,p)}" )
+        _printv( verbose, 1, f"       = {k}" )
+        _printv( verbose, 1, f"    x3 = {b}*{k}**2 - 2*{a}*{x1}" )
+        _printv( verbose, 1, f"       = {x3}" )
+        _printv( verbose, 1, f"    y3 = -{y1} + {k}*({x1}-{x3})" )
+        _printv( verbose, 1, f"       = -{y1} + {k}*{(x1-x3)%p}" )
+        _printv( verbose, 1, f"       = {y3}" )
+        _printv( verbose, 0, f"2 * {self} = {MontgomeryPoint( self.ec, (x3, y3) )}" )
+        _printv( verbose, 0, width*'=' )
+        return MontgomeryPoint( self.ec, (x3, y3) )
+
+    def mult( self, k: int, verbose: int = 0, method: str = 'square and multiply' ):
+        """
+        Computes the result of adding the point k times with itself using the binary method.
+
+            Parameters:
+                k (int): an integer
+                verbose=0 (int): If verbose>0 more information is printed.
+                method='square and multiply' (str): 'montgomery ladder' for Montgomery ladder
+
+            Returns:
+                The point k*self as an Point.
+        Example:
+        >>> curve = MontgomeryCurve(2,3,541)
+        >>> q = MontgomeryPoint(curve,(4,285))
+        >>> q.mult(3)
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 160, 268 ) )
+        """
+        _printv( verbose, 0, f"computing {k} * {self}" )
+        if method == 'montgomery ladder':
+            r0, r1 = self, 2*self
+            k_bin_digits = [int(digit) for digit in bin(k)[3:]]
+            for ki in k_bin_digits:
+                if ki == 0:
+                    r0, r1 = 2*r0, r0+r1
+                else:
+                    r0, r1 = r0+r1, 2*r1
+            return r0
+        else: # square and multiply
+            if k<0:
+                _printv( verbose, 0, f"computing {-k} * (- {self})" )
+                return self.inverse().mult( -k, verbose )
+            s = self.ec.zero()
+            base = self.add( s, verbose=0 )
+            while k!=0:
+                if k%2==1:
+                    _printv( verbose, 0, "adding ... " )
+                    s = s.add( base, verbose-1 )
+                if k>1:
+                    _printv( verbose, 0, "doubling ... " )
+                    base = base.double( verbose-1 )
+                k //= 2
+            _printv( verbose, 1, '' )
+            return s
+
+    def __rmul__( self, k: int ):
+        """
+        Overload the '*' operator.
+        Example:
+        >>> curve = MontgomeryCurve(2,3,541)
+        >>> q = MontgomeryPoint(curve,(4,285))
+        >>> 13*q
+        MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 447, 289 ) )
+        """
+        return self.mult( k )
+
+    def _recursive_order( self, o: int ) -> int:
+        """
+        Internal function used to determine the order of a point in a recursive fashion.
+        """
+        plist = prime_factors( o, unique=True )
+        for p in plist:
+            if self.mult( o//p ).iszero:
+                return self._recursive_order( o//p )
+        return o
+
+    @property
+    def order( self ):
+        """
+        Compute the order of the point.
+
+            Returns:
+                The smallest (positive) k, st. k*self is equal to the neutral element.
+        Example:
+        >>> curve = MontgomeryCurve(2,3,541,progress_bar=False)
+        >>> q = MontgomeryPoint(curve,(93,151))
+        >>> q.order
+        528
+        """
+        if self._order>0:
+            return self._order
+        curve = self.ec
+        if self.ec.order==0:
+            print( "Cannot compute the order of the point. Returning 0.")
+            return 0
+        curve_order = self.ec.order
+        self._order = self._recursive_order( curve_order )
+        return self._order
+
+    def __eq__( self, other ):
+        """
+        Overload the '==' operator.
+        """
+        if self.ec.prime != other.ec.prime:
+            return False
+
+        if self.iszero or other.iszero:
+            return self.iszero == other.iszero
+        else:
+            return (self.x, self.y) == (other.x, other.y)
 
 ### vector spaces
 
