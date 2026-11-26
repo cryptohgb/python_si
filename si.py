@@ -536,9 +536,9 @@ def dl_bsgs( A, g, p ):
             return N*j + baby_steps[Ag_Nj]
         Ag_Nj = (g_N * Ag_Nj) % p
 
-class EC:
+class EllipticCurve:
     """
-    A class to represent an eliptic curve with equation y^2==x^3+a*x+b mod p.
+    Abstract class to represent elliptic curves of any form
 
     Attributes:
         a: int
@@ -582,11 +582,276 @@ q        random_point():
                 An object representing the curve y^2=x^3+ax+b mod p.
         """
         assert isprime( p ) and p>3, "argument prime must be a prime number greater than 3"
-        assert (4*a**3+27*b**2)%p != 0, "the curve is singular (4a^3+27b^2=0 mod p)... parameters rejected"
-        (l,u) = hasse_bounds(p)
+        # assert (4*a**3+27*b**2)%p != 0, "the curve is singular (4a^3+27b^2=0 mod p)... parameters rejected"
+        # (l,u) = hasse_bounds(p)
         self.a: int = a
         self.b: int = b
         self.prime: int = p
+        # self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
+        # # order == 0 means 'order unknown'
+        # if order!=0 and (order<l or order>u):
+        #     print( "Warning: Given order is not inside the Hasse bounds. Ignoring the parameter." )
+        #     order = 0
+        # # check if the given order is reasonable
+        # if order != 0:
+        #     # new curve forcing the order
+        #     test_ec = EC(a,b,p)
+        #     test_ec.order = order
+        #     # test for a sum of random points
+        #     point = Point( test_ec, None )
+        #     for _ in range( 20 ):
+        #         point = point + test_ec.random_point()
+        #     point = order * point
+        #     # if multiplied with the curve order gives zero (should of course)
+        #     if point != test_ec.zero():
+        #         print( "Warning: Given order is wrong (not a multiple of point orders). Ignoring the parameter." )
+        #         order = 0
+        # self._order: int = order
+
+    # def __str__( self ) -> str:
+    #     """
+    #     A string with the curve equation.
+    #     """
+    #     return f"y**2 = x**3 + {self.a}*x + {self.b} mod {self.prime}"
+
+    def __repr__( self ) -> str:
+        """
+        A string generating the curve.
+        """
+        return f"EllipticCurve( {self.a}, {self.b}, {self.prime} )"
+
+    # def zero( self ):
+    #     """
+    #     Return the neutral element of the group as a Point.
+    #     """
+    #     return Point( self, None )
+
+    # def random_point( self ):
+    #     """
+    #     Return a random point on the curve
+    #     """
+    #     if self._order > 0:
+    #         # order is known, use it
+    #         order = self.order
+    #     else:
+    #         # otherwise estimate the order (Hasse)
+    #         order = self.prime
+    #     if random.randrange( order ) == 0:
+    #         # select identity element with correct probability
+    #         return self.zero()
+
+    #     while True:
+    #         x = random.randrange( self.prime )
+    #         y = sqrts_mod( x**3 + self.a*x + self.b, self.prime )
+    #         if y != []:
+    #             return ((-1)**random.randrange(2)) * Point( self, (x,y[0]) )
+
+    def list_of_points( self ):
+        """
+        Compute a list of all points on the curve.
+
+            Returns:
+                A list with all points on the curve as Point's.
+        Example:
+        >>> EC(1,3,5).list_of_points()
+        [Point( EC( 1, 3, 5 ), None ), Point( EC( 1, 3, 5 ), ( 1, 0 ) ), Point( EC( 1, 3, 5 ), ( 4, 1 ) ), Point( EC( 1, 3, 5 ), ( 4, 4 ) )]
+        """
+        prime = self.prime
+        list_of_points = []
+        with alive_bar( self.order, disable=not(self._progress_bar), force_tty=True ) as bar:
+            for pt in self.points():
+                list_of_points.append( pt )
+                bar()
+
+        return list_of_points
+
+    def points( self ):
+        """
+        Returns:
+            A generator for all points on the curve
+        """
+        prime = self.prime
+        yield( Point( self, None ) )
+        for x in range( prime ):
+            for point in self.points_with_xcoord(x):
+                yield point
+
+    # def points_with_xcoord( self, x: int ):
+    #     """
+    #     Returns:
+    #         A list of all points on the curve with the given x-coordinate
+    #     Examples:
+    #     >>> EC( 19, 12, 37 ).points_with_xcoord( 23 )
+    #     [Point( EC( 19, 12, 37 ), ( 23, 6 ) ), Point( EC( 19, 12, 37 ), ( 23, 31 ) )]
+    #     >>> EC( 19, 12, 37 ).points_with_xcoord( 22 )
+    #     []
+    #     """
+    #     prime = self.prime
+
+    #     y2 = (x**3 + self.a*x + self.b)%prime
+
+    #     if legendre( y2, prime ) != -1:
+    #         return [ Point( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
+    #     else:
+    #         return []
+
+    def __contains__(self, point) -> bool:
+        try:
+            if point.ec != self:
+                return False
+            elif point.iszero:
+                return True
+            else:
+                a, b, p = self.a, self.b, self.prime
+                x, y = point.x, point.y
+                return self.on_curve(x,y)
+        except:
+            return False
+
+    @property
+    def order( self ) -> int:
+        """
+        Compute the order of the group.
+        (stores its result in the _order attribute, because this can be tedious)
+        Example:
+        >>> EC(5,6,7).order
+        4
+        >>> EC(2,3,541,progress_bar=False).order
+        528
+        >>> EC(123,456,next_prime(78**9),progress_bar=False).order
+        106868921208308308
+        """
+        if self._order > 0:
+            return self._order
+        prime = self.prime
+        progress_bar = self._progress_bar
+
+        if prime > 2**70:
+            (l,u) = hasse_bounds(prime)
+            print( f"The order of the group is between. {l} and {u}.")
+            print( "Computing the exact order of a very large curve is not supported. Returning 0 (order unknown).")
+            return 0
+        elif prime < 81:
+            # try all x coordinates
+            order = 1
+            with alive_bar( prime, disable = not(progress_bar), force_tty=True ) as bar:
+                for x in range( prime ):
+                    order += 1 + legendre( x**3 + self.a*x + self.b, prime )
+                    bar()
+
+            self._order = order
+
+            return self._order
+        else:
+            # Elliptic Curves in Crptography (Blake, Seroussi, Smart)
+            # Section IV.3.
+            q = self.prime
+            P = self.random_point()
+
+            m = math.ceil( 2*math.sqrt(math.sqrt(q)))
+
+            if progress_bar:
+                print( 'Baby Steps' )
+            baby_steps = {}
+            resume = False
+            jP = Point( self, None )
+            with alive_bar( m, disable=not(progress_bar), force_tty=True ) as bar:
+                for j in range( m ):
+                    baby_steps[jP] = j
+                    jP += P
+                    if jP == self.zero():
+                        resume = True
+                        break
+                    bar()
+            if resume:
+                if progress_bar:
+                    print( 'Small order point selected ... resuming.' )
+                return self.order
+
+            mP = m*P
+            Q1 = (q+1+math.floor(2*math.sqrt(q)))*P
+            Qi = Q1
+            if progress_bar:
+                print( 'Giant Steps' )
+            with alive_bar( disable=not(progress_bar), force_tty=True ) as bar:
+                for i in range( m ):
+                    if Qi in baby_steps:
+                        o = q+1-(i*m+baby_steps[Qi]-math.floor(2*math.sqrt(q)))
+                        """
+                        computing the order of a point needs the curve order
+                        use the candidate o
+                        """
+                        self.order = o
+                        if P.order > 4*math.floor(math.sqrt(q)):
+                            return o
+                        else:
+                            self.order = 0
+                            # restart
+                            resume = True
+                    Qi -= mP
+                    bar()
+            if resume:
+                if progress_bar:
+                    print( 'Small order point selected ... resuming.' )
+                return self.order
+        return 0 # this is for the type checker, it is never reached
+
+    @order.setter
+    def order( self, o ):
+        self._order = o
+
+class EC(EllipticCurve):
+    """
+    A class to represent an elliptic curve with equation y^2==x^3+a*x+b mod p.
+
+    Attributes:
+        a: int
+            Parameter a in the curve equation
+        b: int
+            Parameter b in the curve equation
+        p: int
+            Parameter p in the curve equation
+        order: int
+            named parameter; order of the curve (if known)
+        progress_bar: bool
+            named parameter; set to True, if a progress bar should be shown
+            when computing the order of the curve
+
+    Methods:
+        zero():
+            Returns the neutral element of the group
+        points():
+            Returns a generator for the points on the curve as Point's
+        list_of_points():
+            Returns a list with all points on the curve as Point's
+q        random_point():
+            Returns a random point on the curve
+    """
+    def __init__( self, a: int, b: int, p: int, progress_bar: bool = False, order: int = 0 ) -> None:
+        """
+        Construct a curve object.
+
+            Parameters:
+                a (int): an integer
+                b (int): an integer
+                p (int): a prime >3
+                4a^3+27b^2 must be != 0 (mod p) (i.e. non-singular curve)
+                progress_bar (bool): named parameter; default=False.
+                    For p>2**60 consider setting the parameter to True to see progress
+                    when the order of the curve is computed.
+                    For p<2**60, the progress bar is never shown.
+                order (int): named parameter; order of the curve (if known)
+
+            Returns:
+                An object representing the curve y^2=x^3+ax+b mod p.
+        """
+        # assert isprime( p ) and p>3, "argument prime must be a prime number greater than 3"
+        assert (4*a**3+27*b**2)%p != 0, "the curve is singular (4a^3+27b^2=0 mod p)... parameters rejected"
+        super().__init__(a,b,p)
+        (l,u) = hasse_bounds(p)
+        def curve_equation( x, y ):
+            return (b*y**2)%p == (x**3+a*x**2+x)%p
+        self.on_curve = curve_equation
         self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
         # order == 0 means 'order unknown'
         if order!=0 and (order<l or order>u):
@@ -646,25 +911,6 @@ q        random_point():
             if y != []:
                 return ((-1)**random.randrange(2)) * Point( self, (x,y[0]) )
 
-    def list_of_points( self ):
-        """
-        Compute a list of all points on the curve.
-
-            Returns:
-                A list with all points on the curve as Point's.
-        Example:
-        >>> EC(1,3,5).list_of_points()
-        [Point( EC( 1, 3, 5 ), None ), Point( EC( 1, 3, 5 ), ( 1, 0 ) ), Point( EC( 1, 3, 5 ), ( 4, 1 ) ), Point( EC( 1, 3, 5 ), ( 4, 4 ) )]
-        """
-        prime = self.prime
-        list_of_points = []
-        with alive_bar( self.order, disable=not(self._progress_bar), force_tty=True ) as bar:
-            for pt in self.points():
-                list_of_points.append( pt )
-                bar()
-
-        return list_of_points
-
     def points( self ):
         """
         Returns:
@@ -694,14 +940,6 @@ q        random_point():
             return [ Point( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
         else:
             return []
-
-    def __contains__(self, point) -> bool:
-        try:
-            a, b, p = self.a, self.b, self.prime
-            x, y = point.x, point.y
-            return (point.ec == self) and (pow(y,2,p) == (x**3+a*x+b)%p )
-        except:
-            return False
 
     @property
     def order( self ) -> int:
@@ -1073,6 +1311,8 @@ class Point:
         """
         _printv( verbose, 0, f"computing {k} * {self}" )
         if method == 'montgomery ladder':
+            if k==2:
+                return self+self
             r0, r1 = self, 2*self
             k_bin_digits = [int(digit) for digit in bin(k)[3:]]
             for ki in k_bin_digits:
@@ -1182,7 +1422,7 @@ def order2params( p, progress_bar = False ) -> dict[int,set[Tuple[int,int]]]:
 
 ### Montgomery Curves
 
-class MontgomeryCurve:
+class MontgomeryCurve(EllipticCurve):
     """
     A class to represent an elliptic curve with equation b*y^2==x^3+a*x^2+x mod p.
 
@@ -1227,10 +1467,11 @@ q        random_point():
                 An object representing the curve by^2=x^3+ax^2+x mod p.
         """
         assert isprime( p ) and p>3, "argument prime must be a prime number greater than 3"
+        super().__init__(a,b,p)
         (l,u) = hasse_bounds(p)
-        self.a: int = a
-        self.b: int = b
-        self.prime: int = p
+        def curve_equation( x, y ):
+            return (b*y**2)%p == (x**3+a*x**2+x)%p
+        self.on_curve = curve_equation
         self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
         # order == 0 means 'order unknown'
         if order!=0 and (order<l or order>u):
@@ -1290,25 +1531,6 @@ q        random_point():
             if y != []:
                 return ((-1)**random.randrange(2)) * MontgomeryPoint( self, (x,y[0]) )
 
-    def list_of_points( self ):
-        """
-        Compute a list of all points on the curve.
-
-            Returns:
-                A list with all points on the curve as Point's.
-        Example:
-        >>> MontgomeryCurve(1,3,5).list_of_points()
-        [MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), None ), MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), ( 1, 0 ) ), MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), ( 4, 1 ) ), MontgomeryPoint( MontgomeryCurve( 1, 3, 5 ), ( 4, 4 ) )]
-        """
-        prime = self.prime
-        list_of_points = []
-        with alive_bar( self.order, disable=not(self._progress_bar), force_tty=True ) as bar:
-            for pt in self.points():
-                list_of_points.append( pt )
-                bar()
-
-        return list_of_points
-
     def points( self ):
         """
         Returns:
@@ -1338,14 +1560,6 @@ q        random_point():
             return [ MontgomeryPoint( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
         else:
             return []
-
-    def __contains__(self, point) -> bool:
-        try:
-            a, b, p = self.a, self.b, self.prime
-            x, y = point.x, point.y
-            return (point.ec == self) and ((b*y**2)%p == (x**3+a*x**2+x)%p )
-        except:
-            return False
 
     @property
     def order( self ) -> int:
@@ -1700,7 +1914,7 @@ class MontgomeryPoint:
         _printv( verbose, 0, width*'=' )
         return MontgomeryPoint( self.ec, (x3, y3) )
 
-    def mult( self, k: int, verbose: int = 0, method: str = 'square and multiply' ):
+    def mult( self, k: int, verbose: int = 0, method: str = 'montgomery ladder' ):
         """
         Computes the result of adding the point k times with itself using the binary method.
 
@@ -1718,6 +1932,8 @@ class MontgomeryPoint:
         MontgomeryPoint( MontgomeryCurve( 2, 3, 541 ), ( 160, 268 ) )
         """
         _printv( verbose, 0, f"computing {k} * {self}" )
+        if k==2:
+            return self+self
         if method == 'montgomery ladder':
             r0, r1 = self, 2*self
             k_bin_digits = [int(digit) for digit in bin(k)[3:]]
