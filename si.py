@@ -676,24 +676,25 @@ q        random_point():
             for point in self.points_with_xcoord(x):
                 yield point
 
-    # def points_with_xcoord( self, x: int ):
-    #     """
-    #     Returns:
-    #         A list of all points on the curve with the given x-coordinate
-    #     Examples:
-    #     >>> EC( 19, 12, 37 ).points_with_xcoord( 23 )
-    #     [Point( EC( 19, 12, 37 ), ( 23, 6 ) ), Point( EC( 19, 12, 37 ), ( 23, 31 ) )]
-    #     >>> EC( 19, 12, 37 ).points_with_xcoord( 22 )
-    #     []
-    #     """
-    #     prime = self.prime
+    def points_with_xcoord( self, x: int ):
+        """
+        Returns:
+            A list of all points on the curve with the given x-coordinate
+        Examples:
+        >>> EC( 19, 12, 37 ).points_with_xcoord( 23 )
+        [Point( EC( 19, 12, 37 ), ( 23, 6 ) ), Point( EC( 19, 12, 37 ), ( 23, 31 ) )]
+        >>> EC( 19, 12, 37 ).points_with_xcoord( 22 )
+        []
+        """
+        prime = self.prime
 
-    #     y2 = (x**3 + self.a*x + self.b)%prime
+        # y2 = (x**3 + self.a*x + self.b)%prime
+        y2 = self.y_squared( x )
 
-    #     if legendre( y2, prime ) != -1:
-    #         return [ Point( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
-    #     else:
-    #         return []
+        if legendre( y2, prime ) != -1:
+            return [ Point( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
+        else:
+            return []
 
     def __contains__(self, point) -> bool:
         try:
@@ -849,10 +850,17 @@ q        random_point():
         assert (4*a**3+27*b**2)%p != 0, "the curve is singular (4a^3+27b^2=0 mod p)... parameters rejected"
         super().__init__(a,b,p)
         (l,u) = hasse_bounds(p)
+
         def curve_equation( x, y ):
-            return (b*y**2)%p == (x**3+a*x**2+x)%p
+            return (y**2)%p == (x**3+a*x+b)%p
         self.on_curve = curve_equation
+
+        def y_squared( x ):
+            return (x**3 + a*x + b) % p
+        self.y_squared = y_squared
+
         self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
+
         # order == 0 means 'order unknown'
         if order!=0 and (order<l or order>u):
             print( "Warning: Given order is not inside the Hasse bounds. Ignoring the parameter." )
@@ -934,7 +942,8 @@ q        random_point():
         """
         prime = self.prime
 
-        y2 = (x**3 + self.a*x + self.b)%prime
+        # y2 = (x**3 + self.a*x + self.b)%prime
+        y2 = self.y_squared( x )
 
         if legendre( y2, prime ) != -1:
             return [ Point( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
@@ -1033,6 +1042,125 @@ q        random_point():
     def order( self, o ):
         self._order = o
 
+    # point additions
+
+    def pt_add( self, p, q, verbose: int = 0 ):
+        """
+        Add two arbitrary points (may be the same point twice).
+
+            Parameters:
+                q (Point): a point on the same elliptic curve
+                verbose=0 (int): If verbose>0 more information is printed.
+
+            Returns:
+                The sum of p and q as a Point.
+        """
+        # compute tab with for verbose printing
+        width = 5 + len( f"adding {p} and {q}:" )
+        _printv( verbose, 0, width*'_' )
+        _printv( verbose, 0, f"adding {p} and {q}:" )
+        assert p.ec == q.ec
+        # first point is zero
+        if p.iszero:
+            _printv( verbose, 0, f"{p} + {q} = {q}" )
+            _printv( verbose, 0, width*'=' )
+            return q
+        # second point is zero
+        if q.iszero:
+            _printv( verbose, 0, f"{p} + {q} = {p}" )
+            _printv( verbose, 0, width*'=')
+            return p
+        pp = p.ec.prime
+        x1, y1 = p.x, p.y
+        x2, y2 = q.x, q.y
+        if (x1-x2)%pp == 0:
+            # P+P
+            if (y1-y2)%pp == 0:
+                return p.double( verbose )
+            # P+(-P)
+            else:
+                _printv( verbose, 0, f"{p.ec.zero()}" )
+                _printv( verbose, 0, width*'=' )
+                return p.ec.zero()
+        else:
+            if ( x1-x2 )%pp == 0:
+                raise ZeroDivisionError( "(modular) division by zero" )
+            k = ( (y1-y2) * inverse_mod( x1-x2, pp, verbose-2 ) ) % pp
+
+            x3 = (k**2 - x1 - x2)%pp
+            y3 = (k*(x1-x3)-y1)%pp
+            _printv( verbose, 1, f"     k = ({y1}-{y2}) / ({x1}-{x2})" )
+            _printv( verbose, 1, f"       = {(y1-y2)%pp} / {(x1-x2)%pp}" )
+            _printv( verbose, 1, f"       = {(y1-y2)%pp} * {pow(x1-x2,-1,pp)}" )
+            _printv( verbose, 1, f"       = {k}" )
+            _printv( verbose, 1, f"    x3 = {k}**2 - {x1} - {x2}" )
+            _printv( verbose, 1, f"       = {x3}" )
+            _printv( verbose, 1, f"    y3 = -{y1} + {k}*({x1}-{x3})" )
+            _printv( verbose, 1, f"       = -{y1}  + {k}*{(x1-x3)%pp}" )
+            _printv( verbose, 1, f"       = {y3}" )
+            _printv( verbose, 0, f"{p} + {q} = {Point( p.ec, (x3, y3) )}" )
+            _printv( verbose, 0, width*'=' )
+            return Point( p.ec, (x3, y3) )
+
+    def pt_double( self, pt, verbose: int = 0 ):
+        """
+        Double a point
+
+            Parameters:
+                verbose=0 (int): If verbose>0 more information is printed.
+
+            Returns:
+                The sum of self and self as an Point.
+        Example:
+        >>> curve = EC(2,3,541)
+        >>> q = Point(curve,(4,285))
+        >>> q.double( verbose=2 )
+        '      ______________________________
+        '      doubling ( 4, 285 ):
+        '           k = (3*4**2 + 2) / (2*285)
+        '             = 50 / 29
+        '             = 50 * 56
+        '             = 95
+        '          x3 = 95**2 - 2*4
+        '             = 361
+        '          y3 = -285 + 95*(4-361)
+        '             = -285 + 95*184
+        '             = 424
+        '      2 * ( 4, 285 ) = ( 361, 424 )
+        '      ==============================
+        Point( EC( 2, 3, 541 ), ( 361, 424 ) )
+        """
+        # compute tab with for verbose printing
+        width = 10+len( f"doubling {pt}:" )
+        _printv( verbose, 0, width*'_' )
+        _printv( verbose, 0, f"doubling {pt}:" )
+        if pt.iszero:
+            _printv( verbose, 0, f"2 * {pt} = {pt}" )
+            _printv( verbose, 0, width*'=' )
+            return pt
+        p = pt.ec.prime
+        a = pt.ec.a
+        x1, y1 = pt.x, pt.y
+        if y1%p ==0:
+            _printv( verbose, 0, f"{pt.ec.zero()}" )
+            _printv( verbose, 0, width*'=' )
+            return pt.ec.zero()
+        k = ( ( 3* x1**2 + a ) * inverse_mod( 2*y1, p, verbose-2 ) ) % p
+        x3 = ( k**2 - 2*x1 )%p
+        y3 = ( k*(x1-x3)-y1 )%p
+        _printv( verbose, 1, f"     k = (3*{x1}**2 + {a}) / (2*{y1})" )
+        _printv( verbose, 1, f"       = {(3* x1**2 + a)%p} / {(2*y1)%p}" )
+        _printv( verbose, 1, f"       = {(3* x1**2 + a)%p} * {pow(2*y1,-1,p)}" )
+        _printv( verbose, 1, f"       = {k}" )
+        _printv( verbose, 1, f"    x3 = {k}**2 - 2*{x1}" )
+        _printv( verbose, 1, f"       = {x3}" )
+        _printv( verbose, 1, f"    y3 = -{y1} + {k}*({x1}-{x3})" )
+        _printv( verbose, 1, f"       = -{y1} + {k}*{(x1-x3)%p}" )
+        _printv( verbose, 1, f"       = {y3}" )
+        _printv( verbose, 0, f"2 * {pt} = {Point( pt.ec, (x3, y3) )}" )
+        _printv( verbose, 0, width*'=' )
+        return Point( pt.ec, (x3, y3) )
+
 class Point:
     """
     A class to represent points on an elliptic curve.
@@ -1100,7 +1228,8 @@ class Point:
             x, y = self.x, self.y
             a, b, p = ec.a, ec.b, ec.prime
 
-            assert y**2%p == ( x**3 + a*x +b )%p, f"Warning: Point {coord} is not on the curve. Continuing ..."
+            assert ec.on_curve( x, y ) , f"Warning: Point {coord} is not on the curve. Continuing ..."
+            # assert y**2%p == ( x**3 + a*x +b )%p, f"Warning: Point {coord} is not on the curve. Continuing ..."
         self.ec = ec
 
     def __str__( self ) -> str:
@@ -1150,62 +1279,7 @@ class Point:
         return self.inverse()
 
     def add( self, q, verbose: int = 0 ):
-        """
-        Add two arbitrary points (may be the same point twice).
-
-            Parameters:
-                q (Point): a point on the same elliptic curve
-                verbose=0 (int): If verbose>0 more information is printed.
-
-            Returns:
-                The sum of self and q as a Point.
-        """
-        # compute tab with for verbose printing
-        width = 5 + len( f"adding {self} and {q}:" )
-        _printv( verbose, 0, width*'_' )
-        _printv( verbose, 0, f"adding {self} and {q}:" )
-        assert self.ec == q.ec
-        # first point is zero
-        if self.iszero:
-            _printv( verbose, 0, f"{self} + {q} = {q}" )
-            _printv( verbose, 0, width*'=' )
-            return q
-        # second point is zero
-        if q.iszero:
-            _printv( verbose, 0, f"{self} + {q} = {self}" )
-            _printv( verbose, 0, width*'=')
-            return self
-        p = self.ec.prime
-        x1, y1 = self.x, self.y
-        x2, y2 = q.x, q.y
-        if (x1-x2)%p == 0:
-            # P+P
-            if (y1-y2)%p == 0:
-                return self.double( verbose )
-            # P+(-P)
-            else:
-                _printv( verbose, 0, f"{self.ec.zero()}" )
-                _printv( verbose, 0, width*'=' )
-                return self.ec.zero()
-        else:
-            if ( x1-x2 )%p == 0:
-                raise ZeroDivisionError( "(modular) division by zero" )
-            k = ( (y1-y2) * inverse_mod( x1-x2, p, verbose-2 ) ) % p
-
-            x3 = (k**2 - x1 - x2)%p
-            y3 = (k*(x1-x3)-y1)%p
-            _printv( verbose, 1, f"     k = ({y1}-{y2}) / ({x1}-{x2})" )
-            _printv( verbose, 1, f"       = {(y1-y2)%p} / {(x1-x2)%p}" )
-            _printv( verbose, 1, f"       = {(y1-y2)%p} * {pow(x1-x2,-1,p)}" )
-            _printv( verbose, 1, f"       = {k}" )
-            _printv( verbose, 1, f"    x3 = {k}**2 - {x1} - {x2}" )
-            _printv( verbose, 1, f"       = {x3}" )
-            _printv( verbose, 1, f"    y3 = -{y1} + {k}*({x1}-{x3})" )
-            _printv( verbose, 1, f"       = -{y1}  + {k}*{(x1-x3)%p}" )
-            _printv( verbose, 1, f"       = {y3}" )
-            _printv( verbose, 0, f"{self} + {q} = {Point( self.ec, (x3, y3) )}" )
-            _printv( verbose, 0, width*'=' )
-            return Point( self.ec, (x3, y3) )
+        return self.ec.pt_add( self, q, verbose=verbose )
 
     def __add__( self, q ):
         """
@@ -1233,64 +1307,8 @@ class Point:
         """
         return self.add( q.inverse() )
 
-    def double( self, verbose: int = 0 ):
-        """
-        Double a point
-
-            Parameters:
-                verbose=0 (int): If verbose>0 more information is printed.
-
-            Returns:
-                The sum of self and self as an Point.
-        Example:
-        >>> curve = EC(2,3,541)
-        >>> q = Point(curve,(4,285))
-        >>> q.double( verbose=2 )
-        '      ______________________________
-        '      doubling ( 4, 285 ):
-        '           k = (3*4**2 + 2) / (2*285)
-        '             = 50 / 29
-        '             = 50 * 56
-        '             = 95
-        '          x3 = 95**2 - 2*4
-        '             = 361
-        '          y3 = -285 + 95*(4-361)
-        '             = -285 + 95*184
-        '             = 424
-        '      2 * ( 4, 285 ) = ( 361, 424 )
-        '      ==============================
-        Point( EC( 2, 3, 541 ), ( 361, 424 ) )
-        """
-        # compute tab with for verbose printing
-        width = 10+len( f"doubling {self}:" )
-        _printv( verbose, 0, width*'_' )
-        _printv( verbose, 0, f"doubling {self}:" )
-        if self.iszero:
-            _printv( verbose, 0, f"2 * {self} = {self}" )
-            _printv( verbose, 0, width*'=' )
-            return self
-        p = self.ec.prime
-        a = self.ec.a
-        x1, y1 = self.x, self.y
-        if y1%p ==0:
-            _printv( verbose, 0, f"{self.ec.zero()}" )
-            _printv( verbose, 0, width*'=' )
-            return self.ec.zero()
-        k = ( ( 3* x1**2 + a ) * inverse_mod( 2*y1, p, verbose-2 ) ) % p
-        x3 = ( k**2 - 2*x1 )%p
-        y3 = ( k*(x1-x3)-y1 )%p
-        _printv( verbose, 1, f"     k = (3*{x1}**2 + {a}) / (2*{y1})" )
-        _printv( verbose, 1, f"       = {(3* x1**2 + a)%p} / {(2*y1)%p}" )
-        _printv( verbose, 1, f"       = {(3* x1**2 + a)%p} * {pow(2*y1,-1,p)}" )
-        _printv( verbose, 1, f"       = {k}" )
-        _printv( verbose, 1, f"    x3 = {k}**2 - 2*{x1}" )
-        _printv( verbose, 1, f"       = {x3}" )
-        _printv( verbose, 1, f"    y3 = -{y1} + {k}*({x1}-{x3})" )
-        _printv( verbose, 1, f"       = -{y1} + {k}*{(x1-x3)%p}" )
-        _printv( verbose, 1, f"       = {y3}" )
-        _printv( verbose, 0, f"2 * {self} = {Point( self.ec, (x3, y3) )}" )
-        _printv( verbose, 0, width*'=' )
-        return Point( self.ec, (x3, y3) )
+    def double( self, verbose: int = 0):
+        return self.ec.pt_double( self, verbose=verbose )
 
     def mult( self, k: int, verbose: int = 0, method: str = 'square and multiply' ):
         """
@@ -1309,7 +1327,7 @@ class Point:
         >>> q.mult(3)
         Point( EC( 2, 3, 541 ), ( 160, 268 ) )
         """
-        _printv( verbose, 0, f"computing {k} * {self}" )
+        _printv( verbose, 0, f"computing {k} * {self} using method: {method}" )
         if method == 'montgomery ladder':
             if k==2:
                 return self+self
@@ -1375,11 +1393,10 @@ class Point:
         if self._order>0:
             return self._order
         curve = self.ec
-        if self.ec.order==0:
+        if curve.order==0:
             print( "Cannot compute the order of the point. Returning 0.")
             return 0
-        curve_order = self.ec.order
-        self._order = self._recursive_order( curve_order )
+        self._order = self._recursive_order( curve.order )
         return self._order
 
     def __eq__( self, other ):
@@ -1469,9 +1486,14 @@ q        random_point():
         assert isprime( p ) and p>3, "argument prime must be a prime number greater than 3"
         super().__init__(a,b,p)
         (l,u) = hasse_bounds(p)
+        # check, whether curve equation holds
         def curve_equation( x, y ):
             return (b*y**2)%p == (x**3+a*x**2+x)%p
         self.on_curve = curve_equation
+        # compute y**2 from x
+        def y_squared( x ):
+            return ( pow(b,-1,p) * (x**3 + a*x**2 + x) ) % p
+        self.y_squared = y_squared
         self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
         # order == 0 means 'order unknown'
         if order!=0 and (order<l or order>u):
@@ -1554,8 +1576,8 @@ q        random_point():
         """
         prime = self.prime
 
-        y2 = ( pow(self.b,-1,prime) * (x**3 + self.a*x**2 + x) )%prime
-
+        # y2 = ( pow(self.b,-1,prime) * (x**3 + self.a*x**2 + x) )%prime
+        y2 = self.y_squared( x )
         if legendre( y2, prime ) != -1:
             return [ MontgomeryPoint( self, ( x, y ) ) for y in sqrts_mod( y2, prime ) ]
         else:
@@ -1589,7 +1611,8 @@ q        random_point():
             order = 1
             with alive_bar( prime, disable = not(progress_bar), force_tty=True ) as bar:
                 for x in range( prime ):
-                    y2 = ( pow(self.b,-1,prime) * (x**3 + self.a*x**2 + x) )%prime
+                    # y2 = ( pow(self.b,-1,prime) * (x**3 + self.a*x**2 + x) )%prime
+                    y2 = self.y_squared( x )
                     order += 1 + legendre( y2, prime )
                     bar()
 
