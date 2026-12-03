@@ -14,14 +14,16 @@ Make sure to
 - pip install sympy
 - pip install numpy
 - pip install alive-progress
+- pip install galois
 or
 - pip install -r requirements.txt
 """
 
 import math, random
 import sympy
-from numpy import array, copy, zeros, eye, concatenate, ndarray, asarray
+from numpy import array, copy, zeros, eye, concatenate, ndarray, asarray, sum, any, column_stack
 from alive_progress import alive_bar
+from galois import GF
 # typing
 from typing import List, Tuple, Iterator, Sequence
 
@@ -510,16 +512,40 @@ def hasse_bounds( p: int ) -> Tuple[int,int]:
     upper = math.floor( p + 1 + 2*math.sqrt(p) )
     return ( lower, upper )
 
-def discrete_log( A, g, p: int, method: str = 'best' ):
-    if method == 'baby-step giant-step':
-        return dl_bsgs( A, g )
-    elif method == 'pohlig-hellman':
-        return dl_ph( A, g )
-    elif method == 'index calculus':
-        return dl_ic( A, g )
-
-def dl_bsgs( A, g, p ):
+def discrete_log( A, g, p: int, method: str = 'automatic' ):
     o = multiplicative_order( g, p )
+
+    if method == 'baby-step giant-step':
+        return dl_bsgs( A, g, p, o )
+    elif method == 'pohlig-hellman':
+        return dl_ph( A, g, p, o )
+    elif method == 'index calculus':
+        return dl_ic( A, g, p, o )
+    # find best method
+
+    # try Pohlig-Hellman first
+    dl = dl_ph( A, g, p, o )
+    if dl != None:
+        return dl
+    # try index calculus (for large p)
+    if p > 10**10:
+        dl = dl_ic( A, g, p, o )
+        if dl != None:
+            return dl
+    # generic method is Baby-Step Giant-Step
+    return dl_bsgs( A, g, p, o )
+
+def dl_ph( A, g, p, o ):
+    if isprime(o):
+        return None
+    print( 'PH' )
+    factor_dict = sympy.factorint( o )
+    moduli = [ f**factor_dict[f] for f in factor_dict.keys() ]
+    dlogs = [ discrete_log( A**(o//m), g**(o//m), p, method='best' ) for m in moduli ]
+    return chinese_remainder( moduli, dlogs )
+
+def dl_bsgs( A, g, p, o ):
+    print( 'BSGS' )
     N = math.isqrt( o ) + 1
     # compute Baby Steps
     baby_steps = {}
@@ -527,7 +553,6 @@ def dl_bsgs( A, g, p ):
     for i in range(N):
         baby_steps[gi] = i
         gi = (gi*g) % p
-    print( baby_steps )
     # try Giant Steps
     g_N = pow( g, -N, p ) # 1 step
     Ag_Nj = A
@@ -535,6 +560,94 @@ def dl_bsgs( A, g, p ):
         if Ag_Nj in baby_steps.keys():
             return N*j + baby_steps[Ag_Nj]
         Ag_Nj = (g_N * Ag_Nj) % p
+    return None
+
+def dl_ic( A, g, p, o, B=1000 ):
+    """
+    Compute the discrete log of A mod p to the base g.
+    B is the largest number to be used in a factor base (autmatically increases, when too small)
+    """
+    if not isprime( o ):
+        return None
+
+    def f_smooth_factoring( z, F ):
+        eqn = []
+        for f in F:
+            cf = 0
+            while z%f == 0:
+                cf += 1
+                z //= f
+            eqn += [cf]
+        if z > 1:
+            return None
+        else:
+            return eqn
+
+    # collect small primes for factor basis
+    factor_base = []
+    f = 2
+    while f < B:
+        if multiplicative_order( f, p ) == o: # prime in prime order subgroup <g>
+            factor_base += [f]
+        f = next_prime(f)
+
+#    print('factor base: ', factor_base)
+    # build linear system for factor basis discrete logs
+    M, b = [], []
+    while len(b) < 1.5*len(factor_base):
+        zeta = random.randrange(o)
+        gzeta = pow( g, zeta, p )
+        fsf = f_smooth_factoring( gzeta, factor_base )
+        if fsf != None:
+#            print(fsf)
+            M += [fsf]
+            b += [zeta]
+#            print(fsf,'    ',zeta)
+
+    Zp = GF( p )
+    linear_system = column_stack(( Zp(M), Zp(b) ))
+#    print( linear_system )
+
+    # the usual transpose
+    def transpose( matrix ):
+        return [list(row) for row in zip(*matrix)]
+    # is a column all zero?
+    def all_zero_columns( M ):
+        # which columns are all 0s
+        Mt = transpose(M)
+        return [ Mt[row] == len(M)*[0] for row in range(len(Mt)) ]
+
+    delete_col = all_zero_columns(M)
+    print('length of full factor base: ',len(factor_base))
+#    print([ 0 if d else 1 for d in delete_col])
+    short_factor_base = [ factor_base[i] for i in range(len(factor_base)) if not delete_col[i] ]
+    print('length of reduced factor base: ', len(short_factor_base))
+    if len(short_factor_base)==0:
+        return dl_ic( A, g, p, o, B=B+B//10 )
+    Mt = transpose(M)
+    short_Mt = [ Mt[i] for i in range(len(Mt)) if not delete_col[i] ]
+    M = transpose( short_Mt )
+    print( 'number of relations: ',len(M) )
+#    print( f"{len(M)} equations for {len(M[0])} variables" )
+
+    alphas = solve_modular( M, b, o )
+
+    if alphas == None: # no unique solution
+        print('No unique solution found! Trying different relations.')
+        return dl_ic( A, g, p, o )
+
+#    print( short_factor_base )
+#    print( alphas )
+
+    for i in range(5*len(factor_base)):
+        zeta = random.randrange(2,o)
+        smooth_factoring = f_smooth_factoring( (A*pow(g,zeta,p))%p, short_factor_base )
+        if smooth_factoring == None:
+            continue
+        return int ( ( -zeta + sum ( [ x*y for (x,y) in zip(smooth_factoring,alphas)]) ) % o )
+
+    print('No solution found! Trying larger factor basis.')
+    return dl_ic( A, g, p, o, B=B+B//10 )
 
 class EllipticCurve:
     """
@@ -628,7 +741,6 @@ q        random_point():
         >>> EC(1,3,5).list_of_points()
         [Point( EC( 1, 3, 5 ), None ), Point( EC( 1, 3, 5 ), ( 1, 0 ) ), Point( EC( 1, 3, 5 ), ( 4, 1 ) ), Point( EC( 1, 3, 5 ), ( 4, 4 ) )]
         """
-        prime = self.prime
         list_of_points = []
         with alive_bar( self.order, disable=not(self._progress_bar), force_tty=True ) as bar:
             for pt in self.points():
@@ -1227,6 +1339,116 @@ q        random_point():
         _printv( verbose, 0, width*'=' )
         return Point( self, (x3, y3) )
 
+class ProjectiveMontgomeryCurve(EllipticCurve):
+    """
+    A class to represent an elliptic curve with equation b*y^2z==x^3+a*x^2z+xz^2 mod p.
+    This curve has points in projective coordinates
+
+    Attributes:
+        a: int
+            Parameter a in the curve equation
+        b: int
+            Parameter b in the curve equation
+        p: int
+            Parameter p in the curve equation
+        order: int
+            named parameter; order of the curve (if known)
+        progress_bar: bool
+            named parameter; set to True, if a progress bar should be shown
+            when computing the order of the curve
+
+    Methods:
+        zero():
+            Returns the neutral element of the group
+        points():
+            Returns a generator for the points on the curve as Point's
+        list_of_points():
+            Returns a list with all points on the curve as Point's
+q        random_point():
+            Returns a random point on the curve
+    """
+    def __init__( self, a: int, b: int, p: int, progress_bar: bool = False, order: int = 0 ) -> None:
+        """
+        Construct a curve object.
+
+            Parameters:
+                a (int): an integer
+                b (int): an integer
+                p (int): a prime >3
+                progress_bar (bool): named parameter; default=False.
+                    For p>2**60 consider setting the parameter to True to see progress
+                    when the order of the curve is computed.
+                    For p<2**60, the progress bar is never shown.
+                order (int): named parameter; order of the curve (if known)
+
+            Returns:
+                An object representing the curve by^2z=x^3+ax^2z+xz^2 mod p.
+        """
+        assert isprime( p ) and p>3, "argument prime must be a prime number greater than 3"
+        super().__init__(a,b,p)
+        (l,u) = hasse_bounds(p)
+        # check, whether curve equation holds
+        # def curve_equation( x, y ):
+        #     return (b*y**2)%p == (x**3+a*x**2+x)%p
+        # self.on_curve = curve_equation
+        # # compute y**2 from x
+        # def y_squared( x ):
+        #     return ( pow(b,-1,p) * (x**3 + a*x**2 + x) ) % p
+        # self.y_squared = y_squared
+        self._progress_bar: bool = False if p<2**60 else progress_bar # no progress bar, if computing the order is too easy
+        # order == 0 means 'order unknown'
+        if order!=0 and (order<l or order>u):
+            print( "Warning: Given order is not inside the Hasse bounds. Ignoring the parameter." )
+            order = 0
+        # # check if the given order is reasonable
+        # if order != 0:
+        #     # new curve forcing the order
+        #     test_ec = ProjectiveMontgomeryCurve(a,b,p)
+        #     test_ec.order = order
+        #     # test for a sum of random points
+        #     point = Point( test_ec, None )
+        #     for _ in range( 20 ):
+        #         point = point + test_ec.random_point()
+        #     point = order * point
+        #     # if multiplied with the curve order gives zero (should of course)
+        #     if point != test_ec.zero():
+        #         print( "Warning: Given order is wrong (not a multiple of point orders). Ignoring the parameter." )
+        #         order = 0
+        # self._order: int = order
+
+    def __str__( self ) -> str:
+        """
+        A string with the curve equation.
+        """
+        return f"{self.b}*y**2*z = x**3 + {self.a}*x**2*z + x*z**2 mod {self.prime}"
+
+    def __repr__( self ) -> str:
+        """
+        A string generating the curve.
+        """
+        return f"ProjectiveMontgomeryCurve( {self.a}, {self.b}, {self.prime} )"
+
+    def zero( self ):
+        """
+        Return the neutral element of the group as a Point.
+        """
+        return Point( self, (0,0) ) # [0,_,0]
+
+    def random_point(self):
+        return "not implemented"
+
+    def points( self ):
+        """
+        Returns:
+            A generator for all points on the curve
+        """
+        prime = self.prime
+        yield( Point( self, (0,0) ) )
+        for x in range( prime ):
+            for point in self.points_with_xcoord(x):
+                yield point
+
+
 class Point:
     """
     A class to represent points on an elliptic curve.
@@ -1294,8 +1516,8 @@ class Point:
             x, y = self.x, self.y
             a, b, p = ec.a, ec.b, ec.prime
 
-            assert ec.on_curve( x, y ) , f"Warning: Point {coord} is not on the curve. Continuing ..."
-            # assert y**2%p == ( x**3 + a*x +b )%p, f"Warning: Point {coord} is not on the curve. Continuing ..."
+            if not ec.on_curve( x, y ):
+                print( f"Warning: Point {coord} is not on the curve. Continuing ..." )
         self.ec = ec
 
     def __str__( self ) -> str:
@@ -1611,6 +1833,120 @@ class BinaryMatrix(ndarray):
         """ inherited matrix multiplication is not mod 2 """
         return ndarray.__matmul__( self, v )%2
 
+
+def solve_modular(A, b, p):
+    """
+    !!! this is a chatgpt solution !!!
+
+    Solve A*x = b (mod p) using Gaussian elimination.
+
+    A: coefficient matrix (list of lists)
+    b: right-hand side vector
+    p: prime modulus
+
+    Returns:
+        The unique solution as a list, or None if no unique solution exists.
+    """
+    m = len(A)      # m rows
+    n = len(A[0])   # n columns
+
+    # Construct augmented matrix and take every number mod p
+    M = [
+        [x % p for x in A[i]] + [b[i] % p]
+        for i in range(m)
+    ]
+
+    pivot_cols = []
+    row = 0
+
+    for col in range(n):
+        # Find a nonzero pivot
+        pivot = None
+        for r in range(row, m):
+            if M[r][col] % p != 0:
+                pivot = r
+                break
+
+        if pivot is None:
+            continue
+
+        # Swap pivot row into position
+        M[row], M[pivot] = M[pivot], M[row]
+
+        # Normalize pivot to 1
+        inv = pow(M[row][col], -1, p)
+        M[row] = [(x * inv) % p for x in M[row]]
+
+        # Eliminate this column in all other rows
+        for r in range(m):
+            if r != row:
+                factor = M[r][col]
+                M[r] = [
+                    (M[r][j] - factor * M[row][j]) % p
+                    for j in range(n + 1)
+                ]
+
+        pivot_cols.append(col)
+        row += 1
+
+        if row == m:
+            break
+
+    # Check consistency
+    for r in range(m):
+        if all(M[r][c] == 0 for c in range(n)):
+            if M[r][n] != 0:
+                print('No solution.')
+                return None
+
+    # Set free variables to zero
+    x = [0] * n
+
+    for r, col in enumerate(pivot_cols):
+        x[col] = M[r][n]
+
+    # for i in range(n):
+    #     print(M[i])
+
+    # Check if solution is unique
+    if len(pivot_cols) == n:
+        return x
+    else:
+        # print('No unique solution!')
+        # print(f'Rank is {len(pivot_cols)}.')
+        return None
+
+# Example
+# p = 7
+
+# A = [
+#     [1, 2, 3],
+#     [2, 1, 1],
+#     [3, 3, 4]
+# ]
+
+# b = [1, 0, 2]
+
+# solution = solve_modular(A, b, p)
+
+# if solution is None:
+#     print("No solution exists.")
+# else:
+#     print("One solution:", solution)
+
+def unique_solution_mod_p( mat, p ):
+    Zp = galois.GF( p )
+    m = Zp( mat )
+
+    dim = len( m[0] )-1
+    print('vars: ',dim)
+    r = m.row_reduce()
+    rank = np.sum(np.any(r != 0, axis=1))
+    print('rank: ', rank )
+    if dim != rank:
+        return None
+    solution = r[:dim,-1].tolist()
+    return solution
 
 if __name__ == "__main__":
     import doctest
